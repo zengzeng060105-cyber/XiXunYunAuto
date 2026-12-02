@@ -42,29 +42,31 @@ class ApiClient:
             "headers": request_headers,
         }
 
-        try:
-            # 主请求路径会直接通过 curl_cffi 发起。
-            response = curl_requests.request(
-                method=endpoint.method,
-                url=endpoint.url,
-                headers=request_headers,
-                params=params,
-                data=data,
-                timeout=self.timeout_seconds,
-                impersonate="chrome124",
-                allow_redirects=True,
-            )
-raw_text = response.text
+try:
+    response = curl_requests.request(
+        method=endpoint.method,
+        url=endpoint.url,
+        headers=request_headers,
+        params=params,
+        data=data,
+        timeout=self.timeout_seconds,
+        impersonate="chrome124",
+        allow_redirects=True,
+    )
+    raw_text = response.text
 
-# 输出接口响应诊断信息，方便在 GitHub Actions 中排查
-print(f"[接口诊断] 接口名称: {endpoint.name}")
-print(f"[接口诊断] 请求地址: {endpoint.url}")
-print(f"[接口诊断] HTTP 状态码: {response.status_code}")
-print(f"[接口诊断] Content-Type: {response.headers.get('Content-Type', '未知')}")
-print(f"[接口诊断] 响应长度: {len(raw_text)}")
-print(f"[接口诊断] 响应内容预览: {raw_text[:1200]}")
+    print(f"[接口诊断] 接口名称: {endpoint.name}")
+    print(f"[接口诊断] 请求地址: {endpoint.url}")
+    print(f"[接口诊断] HTTP 状态码: {response.status_code}")
+    print(f"[接口诊断] Content-Type: {response.headers.get('Content-Type', '未知')}")
+    print(f"[接口诊断] 响应长度: {len(raw_text)}")
+    print(f"[接口诊断] 响应内容预览: {raw_text[:1200]}")
 
-parsed_json = None
+    parsed_json = None
+    try:
+        parsed_json = response.json()
+    except Exception:
+        parsed_json = None
             try:
                 # 响应能够按 JSON 解析时，会同时保留结构化结果。
                 parsed_json = response.json()
