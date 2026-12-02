@@ -1,3 +1,4 @@
+
 # 这个模块统一封装访问习讯云接口时使用的 HTTP 客户端。
 # 主路径优先使用 curl_cffi，请求失败时再回退到系统 curl，尽量提高不同环境下的连通稳定性。
 from __future__ import annotations
@@ -17,7 +18,6 @@ from support.response_recorder import ResponseRecorder
 
 class ApiClient:
     # 所有业务接口请求都通过这个对象发出。
-    # 当前实现不保留长连接 Session，目的是减少连接复用把偶发 TLS 抖动持续放大的情况。
     def __init__(
         self, timeout_seconds: int, response_recorder: ResponseRecorder
     ) -> None:
@@ -32,7 +32,7 @@ class ApiClient:
         data: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
     ) -> ApiCallResult:
-        # 每次请求都会先整理一份请求摘要，供原始响应记录和异常排查复用。
+        # 每次请求都会先整理一份请求摘要。
         request_headers = {**endpoint.headers, **(headers or {})}
         request_summary = {
             "method": endpoint.method,
@@ -42,38 +42,37 @@ class ApiClient:
             "headers": request_headers,
         }
 
-try:
-    response = curl_requests.request(
-        method=endpoint.method,
-        url=endpoint.url,
-        headers=request_headers,
-        params=params,
-        data=data,
-        timeout=self.timeout_seconds,
-        impersonate="chrome124",
-        allow_redirects=True,
-    )
-    raw_text = response.text
+        try:
+            response = curl_requests.request(
+                method=endpoint.method,
+                url=endpoint.url,
+                headers=request_headers,
+                params=params,
+                data=data,
+                timeout=self.timeout_seconds,
+                impersonate="chrome124",
+                allow_redirects=True,
+            )
+            raw_text = response.text
 
-    print(f"[接口诊断] 接口名称: {endpoint.name}")
-    print(f"[接口诊断] 请求地址: {endpoint.url}")
-    print(f"[接口诊断] HTTP 状态码: {response.status_code}")
-    print(f"[接口诊断] Content-Type: {response.headers.get('Content-Type', '未知')}")
-    print(f"[接口诊断] 响应长度: {len(raw_text)}")
-    print(f"[接口诊断] 响应内容预览: {raw_text[:1200]}")
+            # 接口诊断信息
+            print(f"[接口诊断] 接口名称: {endpoint.name}")
+            print(f"[接口诊断] 请求地址: {endpoint.url}")
+            print(f"[接口诊断] HTTP 状态码: {response.status_code}")
+            print(
+                f"[接口诊断] Content-Type: "
+                f"{response.headers.get('Content-Type', '未知')}"
+            )
+            print(f"[接口诊断] 响应长度: {len(raw_text)}")
+            print(f"[接口诊断] 响应内容预览: {raw_text[:1200]}")
 
-    parsed_json = None
-    try:
-        parsed_json = response.json()
-    except Exception:
-        parsed_json = None
+            parsed_json = None
             try:
-                # 响应能够按 JSON 解析时，会同时保留结构化结果。
                 parsed_json = response.json()
             except Exception:
                 parsed_json = None
 
-            # 无论响应正文能否解析成 JSON，都要把原始内容完整记录下来。
+            # 无论响应正文能否解析成 JSON，都记录原始内容。
             self.response_recorder.record(
                 stage=stage,
                 endpoint_name=endpoint.name,
@@ -89,8 +88,9 @@ try:
                 json_body=parsed_json,
                 error_text="",
             )
+
         except Exception as exc:
-            # 主请求失败时优先尝试系统 curl 回退，尽量覆盖 Python 层偶发失败场景。
+            # 主请求失败时，尝试使用系统 curl 回退。
             fallback_result = self._request_with_curl_binary(
                 endpoint,
                 stage,
@@ -104,7 +104,6 @@ try:
                 return fallback_result
 
             error_text = str(exc)
-            # 回退也无法完成时，仍然补一条失败记录，保证异常路径可追踪。
             self.response_recorder.record(
                 stage=stage,
                 endpoint_name=endpoint.name,
@@ -122,7 +121,7 @@ try:
             )
 
     def close(self) -> None:
-        # 当前实现没有需要额外释放的长连接资源，这里保留统一关闭入口供主流程调用。
+        # 当前实现没有需要额外释放的长连接资源。
         return None
 
     def _request_with_curl_binary(
@@ -135,12 +134,11 @@ try:
         headers: dict[str, str],
         original_error_text: str,
     ) -> ApiCallResult | None:
-        # 当 Python 层请求失败时，这里会改用系统 curl 再尝试一次同样的请求。
-        # Windows 和非 Windows 环境的 curl 可执行文件名不同，这里按系统类型选择。
+        # Python 层请求失败时，改用系统 curl 再尝试一次。
         curl_binary = "curl.exe" if os.name == "nt" else "curl"
         url = endpoint.url
+
         if params:
-            # 带查询参数的请求会先把 query string 拼到 URL 上，保持和主请求相同的访问目标。
             query_string = urlencode(params, doseq=True)
             connector = "&" if "?" in url else "?"
             url = f"{url}{connector}{query_string}"
@@ -164,7 +162,6 @@ try:
             curl_args.extend(["-H", f"{header_name}: {header_value}"])
 
         if endpoint.method.upper() == "POST" and data:
-            # POST 请求会沿用表单编码方式发送请求体。
             curl_args.extend(["--data", urlencode(data, doseq=True)])
 
         try:
@@ -181,16 +178,26 @@ try:
 
         stdout_text = completed.stdout or ""
         stderr_text = completed.stderr or ""
+
         if "__CURL_STATUS__:" not in stdout_text:
-            # 状态标记缺失时无法可靠拆分响应正文和状态码，因此直接放弃这次回退结果。
             return None
 
-        raw_text, status_line = stdout_text.rsplit("\n__CURL_STATUS__:", 1)
+        raw_text, status_line = stdout_text.rsplit(
+            "\n__CURL_STATUS__:", 1
+        )
+
         http_status = None
         try:
             http_status = int(status_line.strip())
         except ValueError:
             http_status = None
+
+        # 备用 curl 接口诊断信息
+        print(f"[接口诊断] 接口名称: {endpoint.name}（系统 curl 回退）")
+        print(f"[接口诊断] 请求地址: {url}")
+        print(f"[接口诊断] HTTP 状态码: {http_status}")
+        print(f"[接口诊断] 响应长度: {len(raw_text)}")
+        print(f"[接口诊断] 响应内容预览: {raw_text[:1200]}")
 
         parsed_json = None
         try:
@@ -198,12 +205,11 @@ try:
         except Exception:
             parsed_json = None
 
-        # 回退结果只有在未拿到 HTTP 状态码时，才把异常文本写入统一结果字段。
-        # 只要系统 curl 已经返回状态码，后续阶段就继续按 HTTP 结果和业务结果判断成败。
         combined_error_text = f"curl_cffi 异常: {original_error_text}"
         if completed.returncode != 0 and stderr_text:
             combined_error_text = (
-                f"{combined_error_text}；系统 curl 异常: {stderr_text.strip()}"
+                f"{combined_error_text}；系统 curl 异常: "
+                f"{stderr_text.strip()}"
             )
 
         self.response_recorder.record(
@@ -224,7 +230,7 @@ try:
 
 
 def format_business_error(result: ApiCallResult) -> str:
-    # 这里把接口请求结果统一整理成适合直接展示的错误说明文本。
+    # 统一整理接口错误说明。
     if result.error_text:
         return f"{result.endpoint_name} 请求异常: {result.error_text}"
     if result.http_status is None:
